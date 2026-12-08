@@ -116,8 +116,10 @@ output_dir/
 │   └── PCA_Scree_pooled_unnormalized_UNKNOWN.pdf
 ├── R2_Comparison.xlsx
 ├── Total_Batch_Info.xlsx
-├── Final_Sample_Data_Output_Normalized.xlsx    # ug_per_mL|g and Total_ug sheets
-└── Final_Sample_Data_Output_Unnormalized.xlsx  # same sheets, raw signal
+├── Final_Sample_Data_Output_Normalized.xlsx    # tabs: ug_per_mL + Total_ug
+└── Final_Sample_Data_Output_Unnormalized.xlsx  # same tabs, raw signal
+                                                # (ug_per_g instead of ug_per_mL
+                                                #  when sample_unit = "g")
 ```
 
 ---
