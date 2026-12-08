@@ -150,10 +150,10 @@ safe_r2 <- function(model) {
 #      point. Removing the lowest calibrator would leave the regression
 #      unconstrained near zero and risk extrapolating into negative
 #      concentration space.
-#   2. All combinations of up to max_remove calibrators (from the non-anchor
-#      set) are tested. Only subsets leaving >= 5 calibrators total are
-#      considered (fewer than 5 points is insufficient for a reliable weighted
-#      regression).
+#   2. All combinations of up to max_remove calibrator levels (from the
+#      non-anchor set) are tested, plus the no-removal set. Only subsets
+#      leaving >= 5 distinct calibrator levels are considered (fewer than 5
+#      levels is insufficient for a reliable weighted regression).
 #   3. For each removal set, the R² gain vs. the full calibrator set is
 #      computed for both normalized and unnormalized fits, averaged across
 #      all analytes in the batch.
@@ -184,64 +184,72 @@ optimize_batch <- function(batch_df, max_remove = 2) {
       )
   }
 
-  # Sort by Scaled_Concentration ascending so the minimum is always first
-  sorted <- batch_df %>% dplyr::arrange(Scaled_Concentration)
+  # The optimizer works on distinct calibrator LEVELS, not data rows.
+  # batch_df has one row per level per analyte, so counting rows would
+  # repeat every level once per analyte (testing the same removal many
+  # times) and would let the ">= 5 remaining" rule pass when fewer than
+  # 5 levels actually remain.
+  levels_df <- batch_df %>%
+    dplyr::filter(!is.na(Calibrator_Level)) %>%
+    dplyr::group_by(Calibrator_Level) %>%
+    dplyr::summarise(
+      min_conc = suppressWarnings(min(Scaled_Concentration, na.rm = TRUE)),
+      .groups  = "drop"
+    ) %>%
+    dplyr::arrange(min_conc, Calibrator_Level)
+
+  all_levels <- levels_df$Calibrator_Level
+  n_levels   <- length(all_levels)
 
   # Identify the lowest-concentration calibrator — this is the anchor point
   # that is always retained regardless of the removal set being tested
-  lowest_level <- sorted$Calibrator_Level[
-    which.min(sorted$Scaled_Concentration)
-  ]
+  lowest_level <- all_levels[1]
 
-  # All other unique calibrator levels are candidates for removal testing
-  candidates <- sorted$Calibrator_Level[
-    sorted$Calibrator_Level != lowest_level
-  ]
+  # All other distinct calibrator levels are candidates for removal testing
+  candidates <- all_levels[-1]
 
   # Build the list of removal sets to test:
   #   NULL = no removal (full calibrator set, always tested as baseline)
-  #   Then all combinations of 1..max_remove candidates, subject to the
-  #   constraint that at least 5 calibrators remain after removal.
+  #   Then all combinations of 1..max_remove candidate levels, but never so
+  #   many that fewer than 5 distinct levels would remain.
+  #   Sets are ordered by size, so on an exact R² tie the set that removes
+  #   fewer calibrators wins (which.max takes the first maximum).
+  min_levels   <- 5
+  max_k        <- min(max_remove, length(candidates), n_levels - min_levels)
   removal_sets <- list(NULL)
-  for (k in seq_len(min(max_remove, length(candidates)))) {
-    combs <- combn(candidates, k, simplify = FALSE)
-    for (set in combs) {
-      if ((nrow(sorted) - length(set)) >= 5) {
-        removal_sets <- append(removal_sets, list(set))
-      }
-    }
+  for (k in seq_len(max(0, max_k))) {
+    removal_sets <- c(removal_sets, combn(candidates, k, simplify = FALSE))
   }
+
+  # Split by analyte once, and fit the full-set (baseline) models once per
+  # analyte — these do not change between removal sets.
+  per_prefix <- batch_df %>%
+    dplyr::group_by(Molecule_Prefix) %>%
+    dplyr::group_split()
+
+  baseline <- purrr::map(per_prefix, function(df) {
+    list(
+      norm   = safe_r2(fit_lm_w1x(df, "Normalized_Area_BG_Sub")),
+      unnorm = safe_r2(fit_lm_w1x(df, "Area_BG_Sub"))
+    )
+  })
 
   # ── Evaluate each removal set ──────────────────────────────────────────────
   results <- purrr::map(removal_sets, function(rem_set) {
 
-    # Build the test calibrator data frame for this removal set
-    test_df <- if (is.null(rem_set)) {
-      sorted
-    } else {
-      sorted %>% dplyr::filter(!Calibrator_Level %in% rem_set)
-    }
+    keep_levels <- setdiff(all_levels, rem_set)
 
-    # Split by analyte and fit models for each
-    per_prefix <- batch_df %>%
-      dplyr::group_by(Molecule_Prefix) %>%
-      dplyr::group_split()
-
-    metrics <- purrr::map_dfr(per_prefix, function(df) {
-      # Original fit: full calibrator set (baseline R²)
-      orig_norm   <- fit_lm_w1x(df, "Normalized_Area_BG_Sub")
-      orig_unnorm <- fit_lm_w1x(df, "Area_BG_Sub")
-
-      # New fit: restricted to calibrators in test_df for this analyte
+    metrics <- purrr::map2_dfr(per_prefix, baseline, function(df, base) {
+      # New fit: restricted to the calibrator levels kept in this set
       new_df      <- df %>%
-        dplyr::filter(Calibrator_Level %in% test_df$Calibrator_Level)
+        dplyr::filter(Calibrator_Level %in% keep_levels)
       new_norm    <- fit_lm_w1x(new_df, "Normalized_Area_BG_Sub")
       new_unnorm  <- fit_lm_w1x(new_df, "Area_BG_Sub")
 
       tibble::tibble(
         Molecule_Prefix    = df$Molecule_Prefix[1],
-        Original_R2_Norm   = safe_r2(orig_norm),
-        Original_R2_Unnorm = safe_r2(orig_unnorm),
+        Original_R2_Norm   = base$norm,
+        Original_R2_Unnorm = base$unnorm,
         New_R2_Norm        = safe_r2(new_norm),
         New_R2_Unnorm      = safe_r2(new_unnorm),
         # Slope and intercept from the NEW (potentially reduced) fit.
@@ -269,8 +277,10 @@ optimize_batch <- function(batch_df, max_remove = 2) {
   #
   # If no removal improves R² (all gains <= 0), fall back to the full
   # calibrator set (results[[1]], which is always the NULL/no-removal case).
-  best <- results[[which.max(purrr::map_dbl(results, "avg_gain"))]]
-  if (best$avg_gain <= 0) best <- results[[1]]
+  gains    <- purrr::map_dbl(results, "avg_gain")
+  best_idx <- which.max(gains)   # NA gains are ignored; integer(0) if all NA
+  best     <- if (length(best_idx) == 0) results[[1]] else results[[best_idx]]
+  if (is.na(best$avg_gain) || best$avg_gain <= 0) best <- results[[1]]
 
   # Resolve the names of removed calibrator replicates for reporting
   removed_names <- character(0)
@@ -388,10 +398,12 @@ run_calibration <- function(all_batches_subtracted, max_remove = 2) {
   # total number of batches to give an upfront estimate. This lets the user
   # abort early if the runtime is unexpectedly long before committing to the
   # full run.
-  sample_batch <- batch_splits[[1]]
-  t0           <- Sys.time()
-  optimize_batch(sample_batch, max_remove = max_remove)
-  t1           <- Sys.time()
+  # The timed batch's result is kept and reused below, so the first batch
+  # is not optimized twice.
+  sample_batch  <- batch_splits[[1]]
+  t0            <- Sys.time()
+  sample_result <- optimize_batch(sample_batch, max_remove = max_remove)
+  t1            <- Sys.time()
 
   sample_secs  <- as.numeric(t1 - t0, units = "secs")
   est_secs     <- sample_secs * length(batch_splits)
@@ -409,10 +421,14 @@ run_calibration <- function(all_batches_subtracted, max_remove = 2) {
   start_time <- Sys.time()
 
   # ── Run optimization across all batches ────────────────────────────────────
-  final_results <- purrr::map_dfr(batch_splits, function(batch_df) {
-    cat("  Processing Batch_ID:", batch_df$Batch_ID[1], "\n")
-    optimize_batch(batch_df, max_remove = max_remove)
-  })
+  cat("  Processing Batch_ID:", sample_batch$Batch_ID[1], "(done during estimate)\n")
+  final_results <- dplyr::bind_rows(
+    sample_result,
+    purrr::map_dfr(batch_splits[-1], function(batch_df) {
+      cat("  Processing Batch_ID:", batch_df$Batch_ID[1], "\n")
+      optimize_batch(batch_df, max_remove = max_remove)
+    })
+  )
 
   elapsed <- as.numeric(Sys.time() - start_time, units = "secs")
   cat("Calibration complete. Elapsed:", round(elapsed, 2), "seconds\n")

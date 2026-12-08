@@ -2,20 +2,23 @@
 % Please edit documentation in R/plots_is.R
 \name{plot_is_per_batch}
 \alias{plot_is_per_batch}
-\title{Plot IS intensity for every replicate within each batch}
+\title{Plot IS intensity for every replicate within each batch, by sample class}
 \usage{
 plot_is_per_batch(
   all_batches_subtracted,
   out_dir = ".",
   output_file = "IS_Batch_Plots.pdf",
-  width = 8,
-  height = 6
+  tolerance = c(-50, 100),
+  classes = c("Standard", "QC", "Unknown", "Blank", "Cup_Blank"),
+  width = 11,
+  height = 7
 )
 }
 \arguments{
 \item{all_batches_subtracted}{A data frame as returned by
 \code{calculate_concentrations()}. Must contain columns \code{Batch_ID},
-\code{Replicate_Name}, \code{Molecule_Prefix}, and \code{Area_BG_Sub}.}
+\code{Replicate_Name}, \code{Replicate_Type}, \code{Molecule_Prefix}, and
+\code{Area_BG_Sub}.}
 
 \item{out_dir}{Character. Base results directory. The plot will be written
 to a \code{internal_standard/} subfolder within this directory.
@@ -24,44 +27,61 @@ Default \code{"."}.}
 \item{output_file}{Character. Filename for the output PDF.
 Default \code{"IS_Batch_Plots.pdf"}.}
 
-\item{width}{Numeric. PDF page width in inches. Default \code{8}.}
+\item{tolerance}{Numeric \code{c(lower, upper)} percent window around the
+reference mean. Default \code{c(-50, 100)} (50\%--200\% of the
+reference, as in EPA 8270-style internal standard area criteria).
+A single number \code{t} means \code{c(-t, t)}.}
 
-\item{height}{Numeric. PDF page height in inches. Default \code{6}.}
+\item{classes}{Character vector of \code{Replicate_Type} values that get
+their own page, in page order. Default all five classes.}
+
+\item{width}{Numeric. PDF page width in inches. Default \code{11}.}
+
+\item{height}{Numeric. PDF page height in inches. Default \code{7}.}
 }
 \value{
 Invisibly returns \code{NULL}. Called for its side effect of
   writing a multi-page PDF file.
 }
 \description{
-Produces a multi-page PDF with one page per batch. Each page shows
-individual IS intensity values for every replicate in that batch,
-annotated with the batch mean (dashed black line), ±1 SD bounds
-(dashed red lines), color-coded ±1 SD bands (green = within bounds,
-red = outside bounds), and a subtitle reporting mean, SD, and CV%.
+Produces a multi-page PDF. For each batch there is:
+\enumerate{
+  \item An \strong{All samples} page: every replicate, colored by
+        \code{Replicate_Type} and grouped by class on the x-axis. The
+        acceptance window is built around the \emph{Standards'} IS mean, so
+        a matrix that suppresses or enhances IS (e.g. blood Unknowns) shows
+        up as a shift away from the window. Long-dashed colored lines mark
+        each class's own mean for a direct comparison.
+  \item One page per class (Standard, QC, Unknown, Blank, Cup_Blank, as
+        present), each judged against its own class mean so one class's
+        level does not bias another's evaluation.
+}
 }
 \details{
-This plot is used to identify within-batch outlier injections and to
-assess the consistency of IS recovery across the injection sequence.
+Classes come from \code{Replicate_Type} in the \code{Batch_Info} sheet.
 
 
-\strong{CV calculation:} Coefficient of variation is computed as
-\code{(SD / Mean) × 100}. If the mean is zero, CV is reported as 0
-to avoid division by zero.
+\strong{Why a percent window:} a \eqn{\pm}SD band is relative to the data's
+own spread, so it flags about a third of points (at 1 SD) no matter how
+tight the data are. A percent-of-mean window flags only meaningful
+deviations. The group mean \eqn{\pm}2 SD and \eqn{\pm}3 SD
+(Levey-Jennings warning/action limits) are still drawn as thin grey
+reference lines. Points outside the window get a red outline.
 
-\strong{SD of zero:} If a batch contains only one IS replicate, SD is
-undefined (\code{NA}). This is replaced with 0 so the plot still renders;
-the SD band will collapse to a line at the mean.
+\strong{Reference for the All samples page:} the mean IS of the
+Standards in that batch (ICH M10 practice). If a batch has no Standards,
+the mean of all replicates is used and the subtitle says so.
 
-\strong{Batch ordering:} Batches are plotted in the order they appear in
-\code{unique(all_batches_subtracted$Batch_ID)} — typically the order they
-were loaded, which reflects the run sequence.
+\strong{Negative values} (below blank) are drawn at zero. Statistics use
+the actual values. Mean, SD and window limits are shown in scientific
+notation; CV is shown in percent.
 
-\strong{What to modify:} The \code{out_dir}, \code{output_file},
-\code{width}, and \code{height} arguments.
+\strong{What to modify:} \code{tolerance} (from your lab SOP) and
+\code{classes}.
 }
 \examples{
 \dontrun{
-plot_is_per_batch(all_data, out_dir = "results/")
+plot_is_per_batch(all_data, out_dir = "results/", tolerance = c(-50, 100))
 }
 
 }

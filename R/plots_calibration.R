@@ -399,7 +399,9 @@ export_calibration_pdfs <- function(all_batches_subtracted,
       paste0("Cal_Curves_Normalized_Batch_", sanitize(b), ".pdf")
     )
     grDevices::pdf(file = norm_path, width = width, height = height)
-    for (m in analytes) {
+    # IS is the normalization reference (normalized IS is constant), so it
+    # has no meaningful normalized calibration curve.
+    for (m in analytes[!.is_internal_standard(analytes)]) {
       df_g <- df_b %>% dplyr::filter(Molecule_Prefix == m)
       print(make_curve_plot(df_g, lod_loq,
                             y_col = "Normalized_Area_BG_Sub"))

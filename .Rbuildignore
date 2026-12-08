@@ -2,3 +2,4 @@
 ^\.Rproj\.user$
 ^example_config\.R$
 ^LICENSE\.md$
+^test_data$

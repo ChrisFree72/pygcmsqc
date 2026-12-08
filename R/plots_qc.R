@@ -109,7 +109,12 @@ plot_qc_across_batches <- function(all_batches_subtracted,
     dplyr::distinct(Batch_ID, Molecule_Prefix, .keep_all = TRUE) %>%
     dplyr::mutate(
       # Replace NA/NaN (from single-replicate groups) with 0
-      dplyr::across(where(is.numeric), ~ ifelse(is.na(.) | is.nan(.), 0, .))
+      dplyr::across(where(is.numeric), ~ ifelse(is.na(.) | is.nan(.), 0, .)),
+      # Plotted values are floored at 0: a negative background-subtracted
+      # signal means "below blank" and is shown at zero. Stats are unchanged.
+      Plot_Avg = pmax(Avg_Area, 0),
+      Plot_Lo  = pmax(Avg_Area - Std_Area, 0),
+      Plot_Hi  = pmax(Avg_Area + Std_Area, 0)
     )
 
   # ── Build one plot per analyte ─────────────────────────────────────────────
@@ -123,14 +128,14 @@ plot_qc_across_batches <- function(all_batches_subtracted,
       dplyr::filter(Molecule_Prefix == mp) %>%
       dplyr::arrange(Batch_ID)  # connect points in batch order
 
-    p <- ggplot2::ggplot(dsub, ggplot2::aes(x = Batch_ID, y = Avg_Area)) +
+    p <- ggplot2::ggplot(dsub, ggplot2::aes(x = Batch_ID, y = Plot_Avg)) +
       ggplot2::geom_line(
         ggplot2::aes(group = 1),
         color = "red", linewidth = 1.1
       ) +
       ggplot2::geom_point(shape = 21, fill = "black", size = 3) +
       ggplot2::geom_errorbar(
-        ggplot2::aes(ymin = Avg_Area - Std_Area, ymax = Avg_Area + Std_Area),
+        ggplot2::aes(ymin = Plot_Lo, ymax = Plot_Hi),
         width = 0.1, linewidth = 1, color = "black"
       ) +
       ggplot2::theme_bw(base_size = 12) +
@@ -165,10 +170,13 @@ plot_qc_across_batches <- function(all_batches_subtracted,
 #
 #' Plot QC intensity at the replicate level across all batches, per analyte
 #'
-#' For each analyte, plots every individual QC replicate intensity value
-#' across all batches. Points are colored by Batch_ID. A global mean and
-#' ±SD band (computed across all replicates of all batches for that analyte)
-#' is overlaid to identify replicates falling outside the expected range.
+#' For each analyte, plots every individual QC replicate intensity across all
+#' batches, colored by Batch_ID and grouped by batch on the x-axis. Each
+#' replicate is judged against a percent acceptance window around the pooled
+#' QC mean for that analyte (green = inside, red outline = outside). The
+#' pooled mean \eqn{\pm}2 SD and \eqn{\pm}3 SD are drawn as thin grey
+#' reference lines, and the subtitle reports mean, SD (scientific notation)
+#' and CV\%.
 #'
 #' Produces a multi-page PDF with one page per analyte.
 #'
@@ -178,43 +186,56 @@ plot_qc_across_batches <- function(all_batches_subtracted,
 #'   \code{qc_plots/} subfolder. Default \code{"."}.
 #' @param output_file Character. PDF filename.
 #'   Default \code{"QC_Replicate_Plots_Per_Analyte.pdf"}.
-#' @param sd_multiplier Numeric. Number of SDs to use for the acceptance
-#'   band. Default \code{1} (±1 SD). Increase to \code{2} or \code{3}
-#'   for a wider acceptance window.
+#' @param tolerance Numeric \code{c(lower, upper)} percent window around the
+#'   pooled QC mean. Default \code{c(-50, 50)}, wide enough for unnormalized signal. A single number \code{t}
+#'   means \code{c(-t, t)}.
+#' @param sd_multiplier Deprecated and ignored; the acceptance band is now
+#'   set by \code{tolerance}. Kept so older config scripts still run.
 #' @param batch_order Character vector. Optional custom ordering of Batch_IDs
-#'   for the legend color assignment. Default \code{NULL} uses data order.
-#' @param width  Numeric. PDF width in inches. Default \code{9}.
-#' @param height Numeric. PDF height in inches. Default \code{6}.
+#'   for the x-axis grouping and legend. Default \code{NULL} sorts Batch_IDs.
+#' @param width  Numeric. PDF width in inches. Default \code{11}.
+#' @param height Numeric. PDF height in inches. Default \code{7}.
 #'
 #' @return Invisibly returns \code{NULL}. Called for its side effect of
 #'   writing a PDF.
 #'
 #' @details
-#' \strong{SD band:} The mean and SD are computed across ALL QC replicates
-#' for a given analyte, pooling across batches. This gives a project-wide
-#' reference range rather than a batch-specific one, making it easier to
-#' identify batches that are systematically high or low.
+#' \strong{Why a percent window:} a \eqn{\pm}SD band is relative to the
+#' data's own spread, so tighter QC data get a narrower band and roughly the
+#' same share of points is flagged regardless of how good the data are.
+#' A percent-of-mean window flags only meaningful deviations.
 #'
-#' \strong{What to modify:} \code{sd_multiplier} to widen or narrow the
-#' acceptance band; \code{batch_order} to control legend color assignment.
+#' \strong{Reference mean:} pooled across all batches for the analyte, so
+#' batches that run systematically high or low stand out.
+#'
+#' \strong{Negative values} (below blank) are drawn at zero; statistics use
+#' the actual values.
+#'
+#' \strong{What to modify:} \code{tolerance} (from your lab SOP) and
+#' \code{batch_order}.
 #'
 #' @examples
 #' \dontrun{
-#' plot_qc_replicate_level(
-#'   all_data,
-#'   out_dir       = "results/",
-#'   sd_multiplier = 2
-#' )
+#' plot_qc_replicate_level(all_data, out_dir = "results/", tolerance = 50)
 #' }
 #'
 #' @export
 plot_qc_replicate_level <- function(all_batches_subtracted,
                                     out_dir       = ".",
                                     output_file   = "QC_Replicate_Plots_Per_Analyte.pdf",
-                                    sd_multiplier = 1,
+                                    tolerance     = c(-50, 50),
+                                    sd_multiplier = NULL,
                                     batch_order   = NULL,
-                                    width         = 9,
-                                    height        = 6) {
+                                    width         = 11,
+                                    height        = 7) {
+
+  if (!is.null(sd_multiplier)) {
+    warning("plot_qc_replicate_level(): 'sd_multiplier' is no longer used. ",
+            "The acceptance band is set by 'tolerance' (percent of the QC ",
+            "mean); +/-2 SD and +/-3 SD are drawn as reference lines.",
+            call. = FALSE)
+  }
+  tolerance <- .check_tolerance(tolerance, "tolerance")
 
   # Create qc_plots subfolder automatically if it doesn't exist
   plot_dir <- file.path(out_dir, "qc_plots")
@@ -223,7 +244,7 @@ plot_qc_replicate_level <- function(all_batches_subtracted,
     message("Created output subfolder: ", plot_dir)
   }
 
-  # .qc_cleanup() filters to QC, coerces types, drops non-finite rows
+  # .qc_cleanup() filters to QC, drops IS, coerces types, drops non-finite rows
   data <- .qc_cleanup(all_batches_subtracted)
 
   if (nrow(data) == 0) {
@@ -232,7 +253,9 @@ plot_qc_replicate_level <- function(all_batches_subtracted,
     return(invisible(NULL))
   }
 
-  if (is.null(batch_order)) batch_order <- unique(data$Batch_ID)
+  if (is.null(batch_order)) batch_order <- sort(unique(data$Batch_ID))
+  batch_order <- c(batch_order, setdiff(unique(data$Batch_ID), batch_order))
+  data$Batch_ID <- factor(data$Batch_ID, levels = batch_order)
 
   # Remove existing file to avoid device-lock issues on Windows
   out_path <- file.path(plot_dir, output_file)
@@ -243,116 +266,29 @@ plot_qc_replicate_level <- function(all_batches_subtracted,
   grDevices::pdf(out_path, width = width, height = height)
   on.exit(try(grDevices::dev.off(), silent = TRUE), add = TRUE)
 
-  for (mp in unique(data$Molecule_Prefix)) {
+  analytes <- sort(unique(data$Molecule_Prefix))
+  for (mp in analytes) {
 
     dsub <- data %>% dplyr::filter(Molecule_Prefix == mp)
     if (nrow(dsub) == 0) next
 
-    # ── Global mean and SD across all replicates for this analyte ─────────────
-    #
-    # Pooled across all batches so the band represents the project-wide
-    # reference range. Replicates falling outside are flagged visually.
-    mu    <- mean(dsub$Area_BG_Sub, na.rm = TRUE)
-    sigma <- sd(dsub$Area_BG_Sub,   na.rm = TRUE)
-    mu    <- ifelse(is.finite(mu),    mu,    0)
-    sigma <- ifelse(is.finite(sigma), sigma, 0)
+    # x-axis grouped by batch, natural replicate order within each batch
+    x_levels <- unlist(lapply(batch_order, function(b) {
+      .natural_order(dsub$Replicate_Name[dsub$Batch_ID == b])
+    }))
 
-    lower <- pmax(0, mu - sd_multiplier * sigma)
-    upper <- mu + sd_multiplier * sigma
-
-    # Set x-axis factor levels to preserve replicate appearance order
-    repl_levels <- unique(dsub$Replicate_Name)
-    dsub <- dsub %>%
-      dplyr::mutate(
-        Replicate_Name = factor(Replicate_Name, levels = repl_levels),
-        Batch_ID       = factor(Batch_ID, levels = batch_order)
-      ) %>%
-      dplyr::arrange(Replicate_Name)
-
-    # y-axis upper limit with 10% headroom
-    top_y <- max(c(dsub$Area_BG_Sub, upper), na.rm = TRUE)
-    top_y <- if (is.finite(top_y) && top_y > 0) top_y * 1.10 else 1
-    n_x   <- length(levels(dsub$Replicate_Name))
-
-    p <- ggplot2::ggplot(
-      dsub,
-      ggplot2::aes(x = Replicate_Name, y = Area_BG_Sub)
-    ) +
-      # Green acceptance band
-      ggplot2::annotate("rect",
-                        xmin = 0.5, xmax = n_x + 0.5,
-                        ymin = lower, ymax = upper,
-                        alpha = 0.20, fill = "green") +
-      # Red band below lower bound
-      ggplot2::annotate("rect",
-                        xmin = 0.5, xmax = n_x + 0.5,
-                        ymin = 0, ymax = lower,
-                        alpha = 0.20, fill = "red") +
-      # Red band above upper bound
-      ggplot2::annotate("rect",
-                        xmin = 0.5, xmax = n_x + 0.5,
-                        ymin = upper, ymax = top_y,
-                        alpha = 0.20, fill = "red") +
-      # Individual replicate points colored by Batch_ID
-      ggplot2::geom_point(
-        ggplot2::aes(fill = Batch_ID),
-        shape = 21, color = "black", size = 3
-      ) +
-      # Mean line
-      ggplot2::geom_hline(
-        yintercept = mu, color = "black",
-        linetype = "dashed", linewidth = 1.1
-      ) +
-      # Lower bound line
-      ggplot2::geom_hline(
-        yintercept = lower, color = "red",
-        linetype = "dashed", linewidth = 1.1
-      ) +
-      # Upper bound line
-      ggplot2::geom_hline(
-        yintercept = upper, color = "red",
-        linetype = "dashed", linewidth = 1.1
-      ) +
-      ggplot2::theme_bw(base_size = 12) +
-      ggplot2::labs(
-        title    = "QC Intensity (Replicate Level)",
-        subtitle = paste0(
-          "Analyte: ", mp,
-          "  |  Mean = ", round(mu, 2),
-          "  |  SD = ",   round(sigma, 2),
-          if (sd_multiplier != 1)
-            paste0("  |  \u00b1", sd_multiplier, " SD") else ""
-        ),
-        x    = "Replicate Name",
-        y    = "Intensity (Area, BG Subtracted)",
-        fill = "Batch ID"
-      ) +
-      ggplot2::scale_fill_viridis_d(option = "B") +
-      ggplot2::scale_y_continuous(
-        expand = c(0, 0),
-        limits = c(0, top_y)
-      ) +
-      ggplot2::theme(
-        panel.grid.major = ggplot2::element_blank(),
-        panel.grid.minor = ggplot2::element_blank(),
-        axis.line.x      = ggplot2::element_line(linewidth = 1.1, color = "black"),
-        axis.line.y      = ggplot2::element_line(linewidth = 1.1, color = "black"),
-        panel.border     = ggplot2::element_blank(),
-        axis.title       = ggplot2::element_text(face = "bold"),
-        plot.title       = ggplot2::element_text(face = "bold"),
-        plot.subtitle    = ggplot2::element_text(face = "bold"),
-        axis.text        = ggplot2::element_text(face = "bold", color = "black"),
-        axis.text.x      = ggplot2::element_text(angle = 45, hjust = 1, size = 9),
-        legend.title     = ggplot2::element_text(face = "bold"),
-        legend.text      = ggplot2::element_text(face = "bold"),
-        plot.margin      = ggplot2::margin(10, 20, 10, 20)
-      )
-
-    print(p)
+    print(.tolerance_band_plot(
+      dsub, fill_col = "Batch_ID", fill_values = NULL,
+      ref_mean  = mean(dsub$Area_BG_Sub),
+      ref_label = "pooled QC mean",
+      tolerance = tolerance,
+      title     = paste0("QC Intensity (Replicate Level) — ", mp),
+      subtitle_lead = paste0("All batches (n = ", nrow(dsub), ")  |  "),
+      x_levels  = x_levels, fill_label = "Batch ID"
+    ))
   }
 
-  message("Written: ", out_path,
-          " (", dplyr::n_distinct(data$Molecule_Prefix), " page(s))")
+  message("Written: ", out_path, " (", length(analytes), " page(s))")
   invisible(NULL)
 }
 
@@ -430,21 +366,25 @@ plot_qc_bar_all_batches <- function(all_batches_subtracted,
     dplyr::mutate(
       sd_val = ifelse(is.finite(sd_val), sd_val, 0),
       lower  = pmax(0, mean_val - sd_val),
-      upper  = mean_val + sd_val
+      upper  = pmax(0, mean_val + sd_val),
+      # Bar height floored at 0 (below-blank mean shown as zero, not dropped)
+      plot_val = pmax(0, mean_val)
     )
 
   if (sort_bars == "asc")  dd <- dd %>% dplyr::arrange(mean_val)
   if (sort_bars == "desc") dd <- dd %>% dplyr::arrange(dplyr::desc(mean_val))
+  if (sort_bars == "none") dd <- dd %>% dplyr::arrange(Molecule_Prefix)
 
-  # Lock in factor levels after sorting so ggplot respects the order
-  dd$Molecule_Prefix <- factor(dd$Molecule_Prefix, levels = prefix_levels)
+  # Lock in factor levels in the sorted row order so ggplot draws bars in
+  # that order. Colors stay tied to prefix_levels via the fill scale limits.
+  dd$Molecule_Prefix <- factor(dd$Molecule_Prefix, levels = dd$Molecule_Prefix)
 
   y_top <- max(dd$upper, na.rm = TRUE)
   y_top <- if (is.finite(y_top) && y_top > 0) y_top * 1.05 else 1
 
   g <- ggplot2::ggplot(
     dd,
-    ggplot2::aes(x = Molecule_Prefix, y = mean_val, fill = Molecule_Prefix)
+    ggplot2::aes(x = Molecule_Prefix, y = plot_val, fill = Molecule_Prefix)
   ) +
     ggplot2::geom_col(width = 1, color = "black", linewidth = 0.5) +
     ggplot2::geom_errorbar(
@@ -565,7 +505,9 @@ plot_qc_bar_by_batch <- function(all_batches_subtracted,
     dplyr::mutate(
       sd_val = ifelse(is.finite(sd_val), sd_val, 0),
       lower  = pmax(0, mean_val - sd_val),
-      upper  = mean_val + sd_val
+      upper  = pmax(0, mean_val + sd_val),
+      # Bar height floored at 0 (below-blank mean shown as zero, not dropped)
+      plot_val = pmax(0, mean_val)
     )
 
   batches <- unique(dd$Batch_ID)
@@ -583,16 +525,18 @@ plot_qc_bar_by_batch <- function(all_batches_subtracted,
 
     if (sort_bars == "asc")  sub <- sub %>% dplyr::arrange(mean_val)
     if (sort_bars == "desc") sub <- sub %>% dplyr::arrange(dplyr::desc(mean_val))
+    if (sort_bars == "none") sub <- sub %>% dplyr::arrange(Molecule_Prefix)
 
-    # Use global prefix_levels so colors are consistent across batch pages
-    sub$Molecule_Prefix <- factor(sub$Molecule_Prefix, levels = prefix_levels)
+    # Bar order follows the sort above; colors stay consistent across batch
+    # pages because the fill scale limits use the global prefix_levels.
+    sub$Molecule_Prefix <- factor(sub$Molecule_Prefix, levels = sub$Molecule_Prefix)
 
     y_top <- max(sub$upper, na.rm = TRUE)
     y_top <- if (is.finite(y_top) && y_top > 0) y_top * 1.05 else 1
 
     g <- ggplot2::ggplot(
       sub,
-      ggplot2::aes(x = Molecule_Prefix, y = mean_val, fill = Molecule_Prefix)
+      ggplot2::aes(x = Molecule_Prefix, y = plot_val, fill = Molecule_Prefix)
     ) +
       ggplot2::geom_col(width = 1, color = "black", linewidth = 0.5) +
       ggplot2::geom_errorbar(

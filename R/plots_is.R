@@ -174,58 +174,79 @@ plot_is_across_batches <- function(all_batches_subtracted,
 
 # ── plot_is_per_batch ─────────────────────────────────────────────────────────
 #
-#' Plot IS intensity for every replicate within each batch
+#' Plot IS intensity for every replicate within each batch, by sample class
 #'
-#' Produces a multi-page PDF with one page per batch. Each page shows
-#' individual IS intensity values for every replicate in that batch,
-#' annotated with the batch mean (dashed black line), ±1 SD bounds
-#' (dashed red lines), color-coded ±1 SD bands (green = within bounds,
-#' red = outside bounds), and a subtitle reporting mean, SD, and CV%.
+#' Produces a multi-page PDF. For each batch there is:
+#' \enumerate{
+#'   \item An \strong{All samples} page: every replicate, colored by
+#'         \code{Replicate_Type} and grouped by class on the x-axis. The
+#'         acceptance window is built around the \emph{Standards'} IS mean, so
+#'         a matrix that suppresses or enhances IS (e.g. blood Unknowns) shows
+#'         up as a shift away from the window. Long-dashed colored lines mark
+#'         each class's own mean for a direct comparison.
+#'   \item One page per class (Standard, QC, Unknown, Blank, Cup_Blank, as
+#'         present), each judged against its own class mean so one class's
+#'         level does not bias another's evaluation.
+#' }
 #'
-#' This plot is used to identify within-batch outlier injections and to
-#' assess the consistency of IS recovery across the injection sequence.
+#' Classes come from \code{Replicate_Type} in the \code{Batch_Info} sheet.
 #'
 #' @param all_batches_subtracted A data frame as returned by
 #'   \code{calculate_concentrations()}. Must contain columns \code{Batch_ID},
-#'   \code{Replicate_Name}, \code{Molecule_Prefix}, and \code{Area_BG_Sub}.
+#'   \code{Replicate_Name}, \code{Replicate_Type}, \code{Molecule_Prefix}, and
+#'   \code{Area_BG_Sub}.
 #' @param out_dir Character. Base results directory. The plot will be written
 #'   to a \code{internal_standard/} subfolder within this directory.
 #'   Default \code{"."}.
 #' @param output_file Character. Filename for the output PDF.
 #'   Default \code{"IS_Batch_Plots.pdf"}.
-#' @param width  Numeric. PDF page width in inches. Default \code{8}.
-#' @param height Numeric. PDF page height in inches. Default \code{6}.
+#' @param tolerance Numeric \code{c(lower, upper)} percent window around the
+#'   reference mean. Default \code{c(-50, 100)} (50\%--200\% of the
+#'   reference, as in EPA 8270-style internal standard area criteria).
+#'   A single number \code{t} means \code{c(-t, t)}.
+#' @param classes Character vector of \code{Replicate_Type} values that get
+#'   their own page, in page order. Default all five classes.
+#' @param width  Numeric. PDF page width in inches. Default \code{11}.
+#' @param height Numeric. PDF page height in inches. Default \code{7}.
 #'
 #' @return Invisibly returns \code{NULL}. Called for its side effect of
 #'   writing a multi-page PDF file.
 #'
 #' @details
-#' \strong{CV calculation:} Coefficient of variation is computed as
-#' \code{(SD / Mean) × 100}. If the mean is zero, CV is reported as 0
-#' to avoid division by zero.
+#' \strong{Why a percent window:} a \eqn{\pm}SD band is relative to the data's
+#' own spread, so it flags about a third of points (at 1 SD) no matter how
+#' tight the data are. A percent-of-mean window flags only meaningful
+#' deviations. The group mean \eqn{\pm}2 SD and \eqn{\pm}3 SD
+#' (Levey-Jennings warning/action limits) are still drawn as thin grey
+#' reference lines. Points outside the window get a red outline.
 #'
-#' \strong{SD of zero:} If a batch contains only one IS replicate, SD is
-#' undefined (\code{NA}). This is replaced with 0 so the plot still renders;
-#' the SD band will collapse to a line at the mean.
+#' \strong{Reference for the All samples page:} the mean IS of the
+#' Standards in that batch (ICH M10 practice). If a batch has no Standards,
+#' the mean of all replicates is used and the subtitle says so.
 #'
-#' \strong{Batch ordering:} Batches are plotted in the order they appear in
-#' \code{unique(all_batches_subtracted$Batch_ID)} — typically the order they
-#' were loaded, which reflects the run sequence.
+#' \strong{Negative values} (below blank) are drawn at zero. Statistics use
+#' the actual values. Mean, SD and window limits are shown in scientific
+#' notation; CV is shown in percent.
 #'
-#' \strong{What to modify:} The \code{out_dir}, \code{output_file},
-#' \code{width}, and \code{height} arguments.
+#' \strong{What to modify:} \code{tolerance} (from your lab SOP) and
+#' \code{classes}.
 #'
 #' @examples
 #' \dontrun{
-#' plot_is_per_batch(all_data, out_dir = "results/")
+#' plot_is_per_batch(all_data, out_dir = "results/", tolerance = c(-50, 100))
 #' }
 #'
 #' @export
 plot_is_per_batch <- function(all_batches_subtracted,
                               out_dir     = ".",
                               output_file = "IS_Batch_Plots.pdf",
-                              width       = 8,
-                              height      = 6) {
+                              tolerance   = c(-50, 100),
+                              classes     = c("Standard", "QC", "Unknown",
+                                              "Blank", "Cup_Blank"),
+                              width       = 11,
+                              height      = 7) {
+
+  tolerance <- .check_tolerance(tolerance, "tolerance")
 
   # Create internal_standard subfolder if it doesn't exist
   plot_dir <- file.path(out_dir, "internal_standard")
@@ -235,9 +256,19 @@ plot_is_per_batch <- function(all_batches_subtracted,
   }
 
   # ── Filter to IS rows ──────────────────────────────────────────────────────
+  if (!"Replicate_Type" %in% names(all_batches_subtracted)) {
+    all_batches_subtracted$Replicate_Type <- NA_character_
+  }
+  class_colors <- c(.replicate_class_map(), "Unassigned" = "white")
+
   is_data <- all_batches_subtracted %>%
-    dplyr::filter(Molecule_Prefix == "IS") %>%
-    dplyr::select(Batch_ID, Replicate_Name, Molecule_Prefix, Area_BG_Sub)
+    dplyr::filter(.is_internal_standard(Molecule_Prefix),
+                  is.finite(Area_BG_Sub)) %>%
+    dplyr::mutate(
+      Replicate_Type = .canon_replicate_type(Replicate_Type, warn = FALSE),
+      Replicate_Type = dplyr::coalesce(Replicate_Type, "Unassigned")
+    ) %>%
+    dplyr::select(Batch_ID, Replicate_Name, Replicate_Type, Area_BG_Sub)
 
   if (nrow(is_data) == 0) {
     warning("No IS replicates found (Molecule_Prefix == 'IS'). ",
@@ -245,9 +276,9 @@ plot_is_per_batch <- function(all_batches_subtracted,
     return(invisible(NULL))
   }
 
-  # Derive batch list from the actual IS data so we only loop over batches
-  # that have IS replicates — avoids empty pages in the PDF
-  batch_list <- unique(is_data$Batch_ID)
+  class_order <- c(names(.replicate_class_map()), "Unassigned")
+  batch_list  <- sort(unique(is_data$Batch_ID))
+  n_pages     <- 0
 
   out_path <- file.path(plot_dir, output_file)
   grDevices::pdf(out_path, width = width, height = height)
@@ -255,113 +286,51 @@ plot_is_per_batch <- function(all_batches_subtracted,
 
   for (batch in batch_list) {
 
-    # Filter to this batch's IS replicates
-    batch_data <- is_data %>% dplyr::filter(Batch_ID == batch)
+    batch_data <- is_data %>%
+      dplyr::filter(Batch_ID == batch) %>%
+      dplyr::mutate(Replicate_Type = factor(Replicate_Type, levels = class_order))
 
-    # ── Compute summary statistics ───────────────────────────────────────────
-    avg_area <- mean(batch_data$Area_BG_Sub, na.rm = TRUE)
-    sd_area  <- sd(batch_data$Area_BG_Sub,   na.rm = TRUE)
+    # x-axis: grouped by class, natural order of names within each class
+    x_levels <- unlist(lapply(class_order, function(cl) {
+      .natural_order(batch_data$Replicate_Name[batch_data$Replicate_Type == cl])
+    }))
 
-    # Replace NA SD (single replicate) with 0 so the plot still renders.
-    # The SD bands will collapse to a line at the mean in this case.
-    if (!is.finite(sd_area)) sd_area <- 0
+    class_means <- batch_data %>%
+      dplyr::group_by(class = as.character(Replicate_Type)) %>%
+      dplyr::summarise(mean = mean(Area_BG_Sub), .groups = "drop")
 
-    upper_bound <- avg_area + sd_area
-    lower_bound <- avg_area - sd_area
+    std_mean <- class_means$mean[class_means$class == "Standard"]
+    if (length(std_mean) == 1 && is.finite(std_mean) && std_mean > 0) {
+      ref_mean <- std_mean; ref_label <- "Standards' IS mean"
+    } else {
+      ref_mean <- mean(batch_data$Area_BG_Sub); ref_label <- "all-sample mean (no Standards)"
+    }
 
-    # CV: (SD / Mean) × 100. Guard against mean = 0.
-    cv_percent <- if (avg_area != 0) (sd_area / avg_area) * 100 else 0
+    # ── Page 1: all samples together ─────────────────────────────────────────
+    print(.tolerance_band_plot(
+      batch_data, fill_col = "Replicate_Type", fill_values = class_colors,
+      ref_mean = ref_mean, ref_label = ref_label, tolerance = tolerance,
+      title = paste0("Internal Standard — Batch ", batch, " — All samples"),
+      subtitle_lead = "All replicates  |  ",
+      x_levels = x_levels, class_means = class_means, fill_label = "Class"
+    ))
+    n_pages <- n_pages + 1
 
-    # x-axis span for the annotated SD band rectangles
-    n_replicates <- length(unique(batch_data$Replicate_Name))
-    x_min        <- 0.5
-    x_max        <- n_replicates + 0.5
-
-    # y-axis upper limit: max observed value with 5% padding
-    top_value <- max(batch_data$Area_BG_Sub, na.rm = TRUE)
-    if (!is.finite(top_value) || top_value <= 0) top_value <- 1
-
-    # ── Build plot ───────────────────────────────────────────────────────────
-    #
-    # Three annotated rectangles divide the plot into:
-    #   Green band: within ±1 SD of the batch mean (acceptable range)
-    #   Red bands: above upper bound and below lower bound (potential outliers)
-    # Dashed horizontal lines mark the mean and ±1 SD bounds explicitly.
-    p <- ggplot2::ggplot(
-      batch_data,
-      ggplot2::aes(x = Replicate_Name, y = Area_BG_Sub, fill = Replicate_Name)
-    ) +
-      # Green band: ±1 SD acceptance zone
-      ggplot2::annotate("rect",
-                        xmin = x_min, xmax = x_max,
-                        ymin = lower_bound, ymax = upper_bound,
-                        alpha = 0.2, fill = "green") +
-      # Red band: below lower bound
-      ggplot2::annotate("rect",
-                        xmin = x_min, xmax = x_max,
-                        ymin = 0, ymax = lower_bound,
-                        alpha = 0.2, fill = "red") +
-      # Red band: above upper bound
-      ggplot2::annotate("rect",
-                        xmin = x_min, xmax = x_max,
-                        ymin = upper_bound, ymax = top_value,
-                        alpha = 0.2, fill = "red") +
-      ggplot2::geom_point(size = 2) +
-      # Mean line
-      ggplot2::geom_hline(
-        yintercept = avg_area, color = "black",
-        linetype = "dashed", linewidth = 1.1
-      ) +
-      # Upper ±1 SD line
-      ggplot2::geom_hline(
-        yintercept = upper_bound, color = "red",
-        linetype = "dashed", linewidth = 1.1
-      ) +
-      # Lower ±1 SD line
-      ggplot2::geom_hline(
-        yintercept = lower_bound, color = "red",
-        linetype = "dashed", linewidth = 1.1
-      ) +
-      ggplot2::theme_bw(base_size = 12) +
-      ggplot2::labs(
-        title    = "Internal Standard Intensity Per Replicate",
-        subtitle = paste0(
-          "Batch: ", batch,
-          "  |  Mean = ", round(avg_area, 2),
-          "  |  SD = ",   round(sd_area, 2),
-          "  |  CV = ",   round(cv_percent, 2), "%"
-        ),
-        x = paste("Batch ID:", batch),
-        y = "Intensity (Area, BG Subtracted)"
-      ) +
-      ggplot2::scale_fill_viridis_d(option = "B") +
-      ggplot2::scale_y_continuous(
-        limits = c(0, top_value * 1.05),
-        expand = c(0, 0)
-      ) +
-      ggplot2::scale_x_discrete(
-        expand = ggplot2::expansion(mult = c(0.05, 0.05))
-      ) +
-      ggplot2::theme(
-        panel.grid.major = ggplot2::element_blank(),
-        panel.grid.minor = ggplot2::element_blank(),
-        axis.line.x      = ggplot2::element_line(linewidth = 1.1, color = "black"),
-        axis.line.y      = ggplot2::element_line(linewidth = 1.1, color = "black"),
-        panel.border     = ggplot2::element_blank(),
-        axis.title       = ggplot2::element_text(face = "bold"),
-        plot.title       = ggplot2::element_text(face = "bold"),
-        plot.subtitle    = ggplot2::element_text(face = "bold"),
-        axis.text        = ggplot2::element_text(face = "bold", color = "black"),
-        legend.position  = "none",
-        axis.text.x      = ggplot2::element_text(angle = 45, hjust = 1, size = 9),
-        plot.margin      = ggplot2::margin(10, 20, 10, 20)
-      ) +
-      ggplot2::coord_cartesian(clip = "off")
-
-    print(p)
+    # ── Pages 2+: one per class, each against its own mean ──────────────────
+    for (cl in intersect(classes, as.character(unique(batch_data$Replicate_Type)))) {
+      cl_data <- batch_data %>% dplyr::filter(Replicate_Type == cl)
+      print(.tolerance_band_plot(
+        cl_data, fill_col = "Replicate_Type", fill_values = class_colors,
+        ref_mean = mean(cl_data$Area_BG_Sub), ref_label = paste0(cl, " mean"),
+        tolerance = tolerance,
+        title = paste0("Internal Standard — Batch ", batch, " — ", cl),
+        subtitle_lead = paste0(cl, " (n = ", nrow(cl_data), ")  |  "),
+        x_levels = .natural_order(cl_data$Replicate_Name), fill_label = "Class"
+      ))
+      n_pages <- n_pages + 1
+    }
   }
 
-  message("Written: ", out_path,
-          " (", length(batch_list), " page(s))")
+  message("Written: ", out_path, " (", n_pages, " page(s))")
   invisible(NULL)
 }

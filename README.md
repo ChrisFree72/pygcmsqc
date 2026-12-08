@@ -116,7 +116,8 @@ output_dir/
 │   └── PCA_Scree_pooled_unnormalized_UNKNOWN.pdf
 ├── R2_Comparison.xlsx
 ├── Total_Batch_Info.xlsx
-└── Final_Sample_Data_Output.xlsx
+├── Final_Sample_Data_Output_Normalized.xlsx    # ug_per_mL|g, Total_ug, Sample_Info
+└── Final_Sample_Data_Output_Unnormalized.xlsx  # same sheets, raw signal
 ```
 
 ---

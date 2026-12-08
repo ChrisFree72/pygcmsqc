@@ -17,13 +17,18 @@
 #      signals, calibration metadata, calculated concentrations, and ug/g
 #      values. This is the master output table for downstream analysis.
 #
-#   3. Final_Sample_Data_Output.xlsx (export_wide_concentrations):
-#      Two sheets — "Normalized" and "Unnormalized" — each containing a
-#      wide-format pivot of Unknown replicate ug/g concentrations with one
-#      row per replicate and one column per analyte. Rows are banded by
-#      Batch_ID with a light pastel color for readability. Negative values
-#      and NAs are replaced with 0. Values are rounded to 3 significant
-#      figures. This is the primary deliverable table for reporting.
+#   3. Final_Sample_Data_Output_Normalized.xlsx and
+#      Final_Sample_Data_Output_Unnormalized.xlsx (export_wide_concentrations):
+#      One workbook per signal type, each with three sheets sharing the same
+#      rows (one per Unknown replicate):
+#        ug_per_g / ug_per_mL - concentration, headers like "PE (ug/mL)"
+#        Total_ug             - ug per sample (concentration x amount),
+#                               headers like "PE (ug)", plus a final
+#                               "Total Detected Polymers (ug)" column
+#        Sample_Info          - sample weight (g) or volume (mL)
+#      The sample amount also sits beside each sample name. Rows are banded
+#      by Batch_ID. Negatives/NAs are reported as 0. Values are shown to 3
+#      significant figures. This is the primary deliverable.
 #
 # All workbooks use consistent styling:
 #   - Bold, gray-filled header row
@@ -70,10 +75,13 @@
 #         then one column per Molecule_Prefix.
 #
 #' @keywords internal
-build_wide <- function(df, calc_col) {
+build_wide <- function(df, calc_col, digits = 3) {
 
-  # Filter to Unknown replicates only
-  df_unknown <- df %>% dplyr::filter(Replicate_Type == "Unknown")
+  # Filter to Unknown replicates only, and drop the internal standard: it is
+  # the normalization reference, not a reportable analyte.
+  df_unknown <- df %>%
+    dplyr::filter(Replicate_Type == "Unknown",
+                  !.is_internal_standard(Molecule_Prefix))
 
   if (nrow(df_unknown) == 0) {
     warning("No Unknown replicates found. Wide export will be empty.")
@@ -99,7 +107,7 @@ build_wide <- function(df, calc_col) {
       values_from = value,
       values_fn   = list(value = first_non_na)
     ) %>%
-    dplyr::arrange(Batch_ID, Replicate_Name)
+    .arrange_replicates()
 
   # Column ordering: ID columns first, then analytes alphabetically
   id_cols  <- c("Batch_ID", "Replicate_Name", "Replicate_Type")
@@ -123,9 +131,26 @@ build_wide <- function(df, calc_col) {
       )
     ) %>%
     dplyr::mutate(
-      dplyr::across(dplyr::all_of(mol_cols), ~ signif(.x, 3))
+      # digits = NULL keeps full precision (used when values feed further
+      # calculations, e.g. total ug, and are rounded afterwards)
+      dplyr::across(dplyr::all_of(mol_cols),
+                    ~ if (is.null(digits)) .x else signif(.x, digits))
     ) %>%
     dplyr::select(-Replicate_Type)
+}
+
+
+# ── .arrange_replicates ───────────────────────────────────────────────────────
+#
+# Sorts rows by Batch_ID, then Replicate_Name in natural order, so
+# "Blood_Sample_2" comes before "Blood_Sample_10". Shared by every sheet of
+# Final_Sample_Data_Output.xlsx so their rows line up.
+#
+#' @keywords internal
+.arrange_replicates <- function(df) {
+  if (nrow(df) == 0) return(df)
+  df[order(df$Batch_ID,
+           stringr::str_rank(df$Replicate_Name, numeric = TRUE)), , drop = FALSE]
 }
 
 
@@ -376,96 +401,149 @@ export_batch_info <- function(all_batches_subtracted,
 
 # ── export_wide_concentrations ────────────────────────────────────────────────
 #
-#' Export wide-format Unknown-only concentration table to Excel
+#' Export Unknown-only results to two Excel workbooks (normalized, unnormalized)
 #'
-#' Builds wide-format pivot tables of Unknown replicate ug/g concentrations
-#' for both normalized and unnormalized signal, then writes them to a
-#' two-sheet Excel workbook with full batch-banded styling. This is the
-#' primary deliverable table for reporting sample concentrations.
-#'
-#' Sheet structure:
-#' \describe{
-#'   \item{Normalized}{Norm_ug_Per_Gram values pivoted wide.}
-#'   \item{Unnormalized}{Unnorm_ug_Per_Gram values pivoted wide.}
-#' }
-#'
-#' Each sheet has:
+#' Writes the primary deliverable tables as two workbooks, one per signal
+#' type, so normalized and unnormalized results are never mixed up:
 #' \itemize{
-#'   \item One row per Unknown replicate
-#'   \item One column per analyte (Molecule_Prefix), sorted alphabetically
-#'   \item Negative values and NAs replaced with 0
-#'   \item Values rounded to 3 significant figures
-#'   \item Bold gray header row, frozen for scrolling
-#'   \item Row bands colored by Batch_ID (different pastel per batch)
-#'   \item Auto-fitted column widths
+#'   \item \code{<name>_Normalized.xlsx}   (from \code{Norm_ug_Per_Gram})
+#'   \item \code{<name>_Unnormalized.xlsx} (from \code{Unnorm_ug_Per_Gram})
 #' }
+#' where \code{<name>} is \code{output_file} without its extension.
+#'
+#' Each workbook has three sheets with identical rows (one per Unknown
+#' replicate, same order and batch colors):
+#' \describe{
+#'   \item{ug_per_g / ug_per_mL}{Concentration per sample amount, e.g.
+#'         \code{PE (ug/mL)}.}
+#'   \item{Total_ug}{Total ug of each polymer in the sample
+#'         (concentration x sample amount), e.g. \code{PE (ug)}, plus a last
+#'         column \code{Total Detected Polymers (ug)}, the sum across
+#'         polymers.}
+#'   \item{Sample_Info}{Sample weight (g) or volume (mL) per replicate.}
+#' }
+#' The concentration and Total_ug sheets also carry the sample amount
+#' beside each sample name.
 #'
 #' @param all_batches_subtracted A data frame as returned by
 #'   \code{calculate_concentrations()}.
-#' @param out_dir Character. Directory where the file will be written.
+#' @param out_dir Character. Directory where the files will be written.
 #'   Default \code{"."}.
-#' @param output_file Character. Filename.
+#' @param output_file Character. Base filename; \code{_Normalized} and
+#'   \code{_Unnormalized} are added before the extension.
 #'   Default \code{"Final_Sample_Data_Output.xlsx"}.
+#' @param sample_unit Character. Whether samples are measured by weight
+#'   (\code{"g"}: results in ug/g) or by volume (\code{"mL"}: results in
+#'   ug/mL). Sets the labels only; the amount comes from
+#'   \code{Unknown_Weight} in Batch_Info. Default \code{"g"}.
+#' @param digits Integer. Significant figures shown. Default \code{3}.
 #'
-#' @return Invisibly returns \code{NULL}. Called for its side effect of
-#'   writing an Excel file.
+#' @return Invisibly returns the two file paths. Called for its side effect
+#'   of writing Excel files.
 #'
 #' @details
-#' \strong{Unknown-only filter:} Only rows where \code{Replicate_Type ==
-#' "Unknown"} are included. Standards, QC replicates, and Blanks are
-#' excluded from the reportable concentration table.
+#' \strong{Total ug:} each polymer's ug = its concentration x the sample
+#' amount, computed from unrounded concentrations and then rounded, so the
+#' total does not accumulate rounding error. The total is the sum of the
+#' per-polymer ug in that row. If a sample's amount is missing, its ug
+#' values and total are left blank.
 #'
-#' \strong{Negative concentrations:} Below-blank measurements (negative
-#' ug/g) are reported as 0 in this table. The full data including negatives
-#' is preserved in \code{Total_Batch_Info.xlsx}.
+#' \strong{Unknown-only filter:} Only \code{Replicate_Type == "Unknown"}
+#' rows are included, and the internal standard (IS) is excluded.
 #'
-#' \strong{What to modify:} \code{out_dir} and \code{output_file} only.
-#' To change the significant figures, modify the \code{signif(.x, 3)} call
-#' inside \code{build_wide()}.
+#' \strong{Negative concentrations:} Below-blank values are reported as 0
+#' (and contribute 0 to totals). The full data including negatives is
+#' preserved in \code{Total_Batch_Info.xlsx}.
 #'
 #' @examples
 #' \dontrun{
-#' export_wide_concentrations(all_data, out_dir = "results/")
+#' export_wide_concentrations(all_data, out_dir = "results/", sample_unit = "mL")
 #' }
 #'
 #' @export
 export_wide_concentrations <- function(all_batches_subtracted,
                                        out_dir     = ".",
-                                       output_file = "Final_Sample_Data_Output.xlsx") {
+                                       output_file = "Final_Sample_Data_Output.xlsx",
+                                       sample_unit = c("g", "mL"),
+                                       digits      = 3) {
+
+  sample_unit <- match.arg(sample_unit)
+  mu_g        <- "µg"
+  conc_unit   <- paste0(mu_g, "/", sample_unit)            # µg/g or µg/mL
+  conc_sheet  <- paste0("ug_per_", sample_unit)            # ug_per_g / ug_per_mL
+  amount_col  <- if (sample_unit == "g") "Sample_Weight (g)" else "Sample_Volume (mL)"
+  total_col   <- paste0("Total Detected Polymers (", mu_g, ")")
+  id_cols     <- c("Batch_ID", "Replicate_Name")
 
   if (!dir.exists(out_dir)) {
     stop("Output directory does not exist: ", out_dir)
   }
 
-  out_path <- file.path(out_dir, output_file)
+  # Sample amount per Unknown replicate (the value each result is per)
+  sample_info <- all_batches_subtracted %>%
+    dplyr::filter(Replicate_Type == "Unknown") %>%
+    dplyr::distinct(Batch_ID, Replicate_Name, Unknown_Weight) %>%
+    .arrange_replicates()
+  names(sample_info)[names(sample_info) == "Unknown_Weight"] <- amount_col
 
-  # Build wide tables for both signal types
-  message("Building wide concentration tables...")
-  normalized_wide   <- build_wide(all_batches_subtracted,
-                                  calc_col = "Norm_ug_Per_Gram")
-  unnormalized_wide <- build_wide(all_batches_subtracted,
-                                  calc_col = "Unnorm_ug_Per_Gram")
+  base_name <- tools::file_path_sans_ext(output_file)
+  ext       <- tools::file_ext(output_file)
+  if (!nzchar(ext)) ext <- "xlsx"
+  written   <- character(0)
 
-  # Create workbook and add both sheets
-  wb <- openxlsx::createWorkbook()
-  openxlsx::addWorksheet(wb, "Normalized")
-  openxlsx::addWorksheet(wb, "Unnormalized")
+  for (signal in c("Normalized", "Unnormalized")) {
+    calc_col <- if (signal == "Normalized") "Norm_ug_Per_Gram" else "Unnorm_ug_Per_Gram"
 
-  # Write data without Excel auto-filters (cleaner for deliverable tables)
-  openxlsx::writeData(wb, sheet = "Normalized",
-                      x = normalized_wide,   withFilter = FALSE)
-  openxlsx::writeData(wb, sheet = "Unnormalized",
-                      x = unnormalized_wide, withFilter = FALSE)
+    # Full-precision concentrations (negatives/NA -> 0), IS excluded
+    conc <- build_wide(all_batches_subtracted, calc_col = calc_col, digits = NULL)
+    if (nrow(conc) == 0) next
+    conc     <- dplyr::left_join(conc, sample_info, by = id_cols)
+    polymers <- setdiff(names(conc), c(id_cols, amount_col))
+    amount   <- conc[[amount_col]]
 
-  # Apply batch-banded styling to both sheets
-  message("Applying styling...")
-  .style_sheet_by_batch(wb, sheet = "Normalized",   df = normalized_wide)
-  .style_sheet_by_batch(wb, sheet = "Unnormalized", df = unnormalized_wide)
+    # Total ug per polymer = concentration x sample amount; then row total
+    ug <- conc
+    for (p in polymers) ug[[p]] <- conc[[p]] * amount
+    ug[[total_col]] <- ifelse(is.na(amount), NA_real_,
+                              rowSums(as.data.frame(ug[polymers]), na.rm = TRUE))
 
-  openxlsx::saveWorkbook(wb, out_path, overwrite = TRUE)
+    # Round for display only, after all arithmetic is done
+    round_cols <- function(df, cols) {
+      for (cc in cols) df[[cc]] <- signif(df[[cc]], digits)
+      df
+    }
+    conc <- round_cols(conc, polymers)
+    ug   <- round_cols(ug, c(polymers, total_col))
 
-  message("Written: ", out_path,
-          " (Normalized: ", nrow(normalized_wide), " rows",
-          " | Unnormalized: ", nrow(unnormalized_wide), " rows)")
-  invisible(NULL)
+    # Column order and unit-labelled headers
+    conc <- conc[, c(id_cols, amount_col, polymers)]
+    ug   <- ug[,   c(id_cols, amount_col, polymers, total_col)]
+    names(conc)[match(polymers, names(conc))] <- paste0(polymers, " (", conc_unit, ")")
+    names(ug)[match(polymers, names(ug))]     <- paste0(polymers, " (", mu_g, ")")
+
+    # Write workbook
+    out_path <- file.path(out_dir, paste0(base_name, "_", signal, ".", ext))
+    wb <- openxlsx::createWorkbook()
+    sheets <- list(conc, ug, sample_info)
+    names(sheets) <- c(conc_sheet, "Total_ug", "Sample_Info")
+    for (s in names(sheets)) {
+      openxlsx::addWorksheet(wb, s)
+      openxlsx::writeData(wb, sheet = s, x = sheets[[s]], withFilter = FALSE)
+      .style_sheet_by_batch(wb, sheet = s, df = sheets[[s]])
+    }
+    # Emphasize the total column
+    openxlsx::addStyle(
+      wb, sheet = "Total_ug",
+      style = openxlsx::createStyle(textDecoration = "bold"),
+      rows = seq_len(nrow(ug) + 1), cols = ncol(ug),
+      gridExpand = TRUE, stack = TRUE
+    )
+
+    openxlsx::saveWorkbook(wb, out_path, overwrite = TRUE)
+    message("Written: ", out_path, " (", nrow(conc), " samples; sheets: ",
+            paste(names(sheets), collapse = ", "), ")")
+    written <- c(written, out_path)
+  }
+
+  invisible(written)
 }

@@ -376,7 +376,8 @@ export_concentration_bar_pdfs <- function(all_batches_subtracted,
       paste0("Bar_CalcConcs_Normalized_Batch_", sanitize(b), ".pdf")
     )
     grDevices::pdf(file = norm_path, width = width, height = height)
-    for (m in analytes) {
+    # IS is the normalization reference, not an analyte: no normalized page.
+    for (m in analytes[!.is_internal_standard(analytes)]) {
       df_g <- df_b %>% dplyr::filter(Molecule_Prefix == m)
       print(make_bar_plot(df_g, lod_loq,
                           conc_col  = "Norm_ug_Per_Gram",
