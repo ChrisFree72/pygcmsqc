@@ -170,15 +170,35 @@ join_calibration_metadata <- function(all_batches,
     ) %>%
     dplyr::select(Batch_ID, Plastic_Join, Multiplication_Factor)
 
+  # A duplicated (Batch_ID, Plastic) row would match every data row twice,
+  # and summarize_batches() would then sum each area twice (doubling it).
+  # Identical duplicates are collapsed to one row with a warning; duplicates
+  # with different factors are ambiguous and stop the run.
   dups <- cal_factors_clean %>%
-    dplyr::count(Batch_ID, Plastic_Join) %>%
+    dplyr::group_by(Batch_ID, Plastic_Join) %>%
+    dplyr::summarise(
+      n         = dplyr::n(),
+      n_factors = dplyr::n_distinct(Multiplication_Factor),
+      .groups   = "drop"
+    ) %>%
     dplyr::filter(n > 1)
 
+  conflicting <- dups %>% dplyr::filter(n_factors > 1)
+  if (nrow(conflicting) > 0) {
+    stop("Calibrator_Factors lists different Multiplication_Factor values for ",
+         "the same Batch_ID and Plastic. Fix these in the reference workbook:\n  ",
+         paste0(conflicting$Batch_ID, ": ", conflicting$Plastic_Join,
+                collapse = "\n  "),
+         call. = FALSE)
+  }
   if (nrow(dups) > 0) {
-    message("Warning: duplicate Calibrator_Factors entries detected for ",
-            "some (Batch_ID, Plastic_Join) combinations. ",
-            "Resolve in the reference workbook to ensure correct joining:")
-    print(dups)
+    warning("Calibrator_Factors has duplicate rows (same Batch_ID, Plastic and ",
+            "factor); using one copy of each. A duplicate often means another ",
+            "batch's row was mislabeled. Check:\n  ",
+            paste0(dups$Batch_ID, ": ", dups$Plastic_Join, " (", dups$n, " rows)",
+                   collapse = "\n  "),
+            call. = FALSE)
+    cal_factors_clean <- dplyr::distinct(cal_factors_clean)
   }
 
   # -- Step D: Join Calibration_Factor ----------------------------------------
@@ -281,24 +301,76 @@ join_calibration_metadata <- function(all_batches,
   #   Unknown, QC, Standard, Blank, Cup_Blank, Internal Standard
   # Unknown_Weight is the sample mass (grams) used to compute ug/g.
   # Both are joined by (Batch_ID, Replicate_Name).
+  #
+  # Names are matched on a forgiving key (.norm_key() in utils.R): case,
+  # surrounding spaces, and runs of spaces/underscores/hyphens are ignored,
+  # so "QC_1___PY" in the CSV still matches "qc_1_PY" in Batch_Info. Digits
+  # and letters must still agree exactly. Replicate_Type is mapped to the
+  # canonical spellings (Unknown, QC, Standard, Blank, Cup_Blank) so every
+  # downstream filter (QC plots, calibration, LOD/LOQ, exports) sees the
+  # same value regardless of how it was typed.
   batch_info_clean <- batch_info %>%
     dplyr::mutate(
       Batch_ID       = stringr::str_squish(Batch_ID),
       Replicates     = stringr::str_squish(Replicates),
-      Replicate_Type = stringr::str_squish(Replicate_Type)
+      Replicate_Type = .canon_replicate_type(Replicate_Type),
+      .match_key     = .norm_key(Replicates)
     ) %>%
-    dplyr::select(Batch_ID, Replicates, Replicate_Type, Unknown_Weight) %>%
+    dplyr::select(Batch_ID, .match_key, Replicates, Replicate_Type, Unknown_Weight) %>%
     dplyr::distinct()
+
+  # Two different Batch_Info rows that collapse to the same key (or the same
+  # replicate listed twice with different type/weight) would duplicate data
+  # rows in the join. Stop with a clear list instead.
+  dup_keys <- batch_info_clean %>%
+    dplyr::count(Batch_ID, .match_key) %>%
+    dplyr::filter(n > 1)
+  if (nrow(dup_keys) > 0) {
+    stop("Batch_Info has replicate entries that are duplicated or differ only ",
+         "by case/spacing/underscores within a batch. Fix these rows:\n  ",
+         paste0(dup_keys$Batch_ID, ": ", dup_keys$.match_key, collapse = "\n  "),
+         call. = FALSE)
+  }
 
   all_batches <- all_batches %>%
     dplyr::mutate(
       Batch_ID       = stringr::str_squish(Batch_ID),
-      Replicate_Name = stringr::str_squish(Replicate_Name)
+      Replicate_Name = stringr::str_squish(Replicate_Name),
+      .match_key     = .norm_key(Replicate_Name)
     ) %>%
     dplyr::left_join(
-      batch_info_clean,
-      by = c("Batch_ID", "Replicate_Name" = "Replicates")
+      batch_info_clean %>% dplyr::select(-Replicates),
+      by = c("Batch_ID", ".match_key")
     )
+
+  # Report replicates that still could not be matched, in both directions.
+  # Unmatched data replicates have no Replicate_Type and are therefore left
+  # out of QC plots, calibration, LOD/LOQ and exports.
+  data_keys <- all_batches %>%
+    dplyr::distinct(Batch_ID, .match_key, Replicate_Name)
+  unmatched_data <- data_keys %>%
+    dplyr::anti_join(batch_info_clean, by = c("Batch_ID", ".match_key"))
+  unmatched_info <- batch_info_clean %>%
+    dplyr::filter(Batch_ID %in% data_keys$Batch_ID) %>%
+    dplyr::anti_join(data_keys, by = c("Batch_ID", ".match_key"))
+
+  if (nrow(unmatched_data) > 0) {
+    warning(nrow(unmatched_data), " replicate(s) in the batch CSVs have no ",
+            "matching row in Batch_Info and will get no Replicate_Type ",
+            "(excluded from QC, calibration, LOD/LOQ and exports):\n  ",
+            paste0(unmatched_data$Batch_ID, ": ", unmatched_data$Replicate_Name,
+                   collapse = "\n  "),
+            call. = FALSE)
+  }
+  if (nrow(unmatched_info) > 0) {
+    warning(nrow(unmatched_info), " Batch_Info row(s) did not match any ",
+            "replicate in the batch CSVs:\n  ",
+            paste0(unmatched_info$Batch_ID, ": ", unmatched_info$Replicates,
+                   collapse = "\n  "),
+            call. = FALSE)
+  }
+
+  all_batches <- all_batches %>% dplyr::select(-.match_key)
 
   message("Calibration metadata joined. Columns added: ",
           "Calibration_Factor, Calibrator_Level, Replicate_Type, Unknown_Weight.")
@@ -590,14 +662,14 @@ subtract_blanks <- function(all_batches_sum) {
       #   must not be blank-corrected.
       Area_BG_Sub = dplyr::if_else(
         !(Replicate_Type %in% c("Standard", "Cup_Blank")) &
-          tolower(Molecule_Prefix) != "is",
+          !.is_internal_standard(Molecule_Prefix),
         Area - Area_Blank,
         Area    # pass through unchanged for excluded types
       ),
 
       Normalized_Area_BG_Sub = dplyr::if_else(
         !(Replicate_Type %in% c("Standard", "Cup_Blank")) &
-          tolower(Molecule_Prefix) != "is",
+          !.is_internal_standard(Molecule_Prefix),
         Normalized_Area - Normalized_Area_Blank,
         Normalized_Area
       )

@@ -8,10 +8,11 @@ plot_qc_replicate_level(
   all_batches_subtracted,
   out_dir = ".",
   output_file = "QC_Replicate_Plots_Per_Analyte.pdf",
-  sd_multiplier = 1,
+  tolerance = c(-50, 50),
+  sd_multiplier = NULL,
   batch_order = NULL,
-  width = 9,
-  height = 6
+  width = 11,
+  height = 7
 )
 }
 \arguments{
@@ -24,46 +25,54 @@ plot_qc_replicate_level(
 \item{output_file}{Character. PDF filename.
 Default \code{"QC_Replicate_Plots_Per_Analyte.pdf"}.}
 
-\item{sd_multiplier}{Numeric. Number of SDs to use for the acceptance
-band. Default \code{1} (±1 SD). Increase to \code{2} or \code{3}
-for a wider acceptance window.}
+\item{tolerance}{Numeric \code{c(lower, upper)} percent window around the
+pooled QC mean. Default \code{c(-50, 50)}, wide enough for unnormalized signal. A single number \code{t}
+means \code{c(-t, t)}.}
+
+\item{sd_multiplier}{Deprecated and ignored; the acceptance band is now
+set by \code{tolerance}. Kept so older config scripts still run.}
 
 \item{batch_order}{Character vector. Optional custom ordering of Batch_IDs
-for the legend color assignment. Default \code{NULL} uses data order.}
+for the x-axis grouping and legend. Default \code{NULL} sorts Batch_IDs.}
 
-\item{width}{Numeric. PDF width in inches. Default \code{9}.}
+\item{width}{Numeric. PDF width in inches. Default \code{11}.}
 
-\item{height}{Numeric. PDF height in inches. Default \code{6}.}
+\item{height}{Numeric. PDF height in inches. Default \code{7}.}
 }
 \value{
 Invisibly returns \code{NULL}. Called for its side effect of
   writing a PDF.
 }
 \description{
-For each analyte, plots every individual QC replicate intensity value
-across all batches. Points are colored by Batch_ID. A global mean and
-±SD band (computed across all replicates of all batches for that analyte)
-is overlaid to identify replicates falling outside the expected range.
+For each analyte, plots every individual QC replicate intensity across all
+batches, colored by Batch_ID and grouped by batch on the x-axis. Each
+replicate is judged against a percent acceptance window around the pooled
+QC mean for that analyte (green = inside, red outline = outside). The
+pooled mean \eqn{\pm}2 SD and \eqn{\pm}3 SD are drawn as thin grey
+reference lines, and the subtitle reports mean, SD (scientific notation)
+and CV\%.
 }
 \details{
 Produces a multi-page PDF with one page per analyte.
 
 
-\strong{SD band:} The mean and SD are computed across ALL QC replicates
-for a given analyte, pooling across batches. This gives a project-wide
-reference range rather than a batch-specific one, making it easier to
-identify batches that are systematically high or low.
+\strong{Why a percent window:} a \eqn{\pm}SD band is relative to the
+data's own spread, so tighter QC data get a narrower band and roughly the
+same share of points is flagged regardless of how good the data are.
+A percent-of-mean window flags only meaningful deviations.
 
-\strong{What to modify:} \code{sd_multiplier} to widen or narrow the
-acceptance band; \code{batch_order} to control legend color assignment.
+\strong{Reference mean:} pooled across all batches for the analyte, so
+batches that run systematically high or low stand out.
+
+\strong{Negative values} (below blank) are drawn at zero; statistics use
+the actual values.
+
+\strong{What to modify:} \code{tolerance} (from your lab SOP) and
+\code{batch_order}.
 }
 \examples{
 \dontrun{
-plot_qc_replicate_level(
-  all_data,
-  out_dir       = "results/",
-  sd_multiplier = 2
-)
+plot_qc_replicate_level(all_data, out_dir = "results/", tolerance = 50)
 }
 
 }

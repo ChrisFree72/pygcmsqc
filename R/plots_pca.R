@@ -84,6 +84,12 @@ prepare_pca_by_batch <- function(df, value_col,
                   "Molecule_Prefix") %in% names(df)))
   stopifnot(value_col %in% names(df))
 
+  # IS is the normalization reference, not an analyte: keep it out of
+  # normalized PCA (its normalized value is constant).
+  if (value_col == "Norm_ug_Per_Gram") {
+    df <- df %>% dplyr::filter(!.is_internal_standard(Molecule_Prefix))
+  }
+
   df_sanitized <- df %>%
     dplyr::mutate(
       !!rlang::sym(value_col) := ifelse(!!rlang::sym(value_col) < 0, 0,
@@ -186,6 +192,12 @@ prepare_pooled_unknown_pca <- function(df, value_col,
   stopifnot(value_col %in% names(df))
 
   empty <- list(scores = tibble::tibble(), scree = tibble::tibble())
+
+  # IS is the normalization reference, not an analyte: keep it out of
+  # normalized PCA (its normalized value is constant).
+  if (value_col == "Norm_ug_Per_Gram") {
+    df <- df %>% dplyr::filter(!.is_internal_standard(Molecule_Prefix))
+  }
 
   df_unknown <- df %>%
     dplyr::filter(Replicate_Type == "Unknown") %>%

@@ -2,68 +2,78 @@
 % Please edit documentation in R/export.R
 \name{export_wide_concentrations}
 \alias{export_wide_concentrations}
-\title{Export wide-format Unknown-only concentration table to Excel}
+\title{Export Unknown-only results to two Excel workbooks (normalized, unnormalized)}
 \usage{
 export_wide_concentrations(
   all_batches_subtracted,
   out_dir = ".",
-  output_file = "Final_Sample_Data_Output.xlsx"
+  output_file = "Final_Sample_Data_Output.xlsx",
+  sample_unit = c("g", "mL"),
+  digits = 3
 )
 }
 \arguments{
 \item{all_batches_subtracted}{A data frame as returned by
 \code{calculate_concentrations()}.}
 
-\item{out_dir}{Character. Directory where the file will be written.
+\item{out_dir}{Character. Directory where the files will be written.
 Default \code{"."}.}
 
-\item{output_file}{Character. Filename.
+\item{output_file}{Character. Base filename; \code{_Normalized} and
+\code{_Unnormalized} are added before the extension.
 Default \code{"Final_Sample_Data_Output.xlsx"}.}
+
+\item{sample_unit}{Character. Whether samples are measured by weight
+(\code{"g"}: results in ug/g) or by volume (\code{"mL"}: results in
+ug/mL). Sets the labels only; the amount comes from
+\code{Unknown_Weight} in Batch_Info. Default \code{"g"}.}
+
+\item{digits}{Integer. Significant figures shown. Default \code{3}.}
 }
 \value{
-Invisibly returns \code{NULL}. Called for its side effect of
-  writing an Excel file.
+Invisibly returns the two file paths. Called for its side effect
+  of writing Excel files.
 }
 \description{
-Builds wide-format pivot tables of Unknown replicate ug/g concentrations
-for both normalized and unnormalized signal, then writes them to a
-two-sheet Excel workbook with full batch-banded styling. This is the
-primary deliverable table for reporting sample concentrations.
+Writes the primary deliverable tables as two workbooks, one per signal
+type, so normalized and unnormalized results are never mixed up:
+\itemize{
+  \item \code{<name>_Normalized.xlsx}   (from \code{Norm_ug_Per_Gram})
+  \item \code{<name>_Unnormalized.xlsx} (from \code{Unnorm_ug_Per_Gram})
+}
+where \code{<name>} is \code{output_file} without its extension.
 }
 \details{
-Sheet structure:
+Each workbook has two sheets with identical rows (one per Unknown
+replicate, same order and batch colors):
 \describe{
-  \item{Normalized}{Norm_ug_Per_Gram values pivoted wide.}
-  \item{Unnormalized}{Unnorm_ug_Per_Gram values pivoted wide.}
+  \item{ug_per_g / ug_per_mL}{Concentration per sample amount, e.g.
+        \code{PE (ug/mL)}.}
+  \item{Total_ug}{Total ug of each polymer in the sample
+        (concentration x sample amount), e.g. \code{PE (ug)}, plus a last
+        column \code{Total Detected Polymers (ug)}, the sum across
+        polymers.}
 }
-
-Each sheet has:
-\itemize{
-  \item One row per Unknown replicate
-  \item One column per analyte (Molecule_Prefix), sorted alphabetically
-  \item Negative values and NAs replaced with 0
-  \item Values rounded to 3 significant figures
-  \item Bold gray header row, frozen for scrolling
-  \item Row bands colored by Batch_ID (different pastel per batch)
-  \item Auto-fitted column widths
-}
+Both sheets carry the sample weight (g) or volume (mL) beside each
+sample name.
 
 
-\strong{Unknown-only filter:} Only rows where \code{Replicate_Type ==
-"Unknown"} are included. Standards, QC replicates, and Blanks are
-excluded from the reportable concentration table.
+\strong{Total ug:} each polymer's ug = its concentration x the sample
+amount, computed from unrounded concentrations and then rounded, so the
+total does not accumulate rounding error. The total is the sum of the
+per-polymer ug in that row. If a sample's amount is missing, its ug
+values and total are left blank.
 
-\strong{Negative concentrations:} Below-blank measurements (negative
-ug/g) are reported as 0 in this table. The full data including negatives
-is preserved in \code{Total_Batch_Info.xlsx}.
+\strong{Unknown-only filter:} Only \code{Replicate_Type == "Unknown"}
+rows are included, and the internal standard (IS) is excluded.
 
-\strong{What to modify:} \code{out_dir} and \code{output_file} only.
-To change the significant figures, modify the \code{signif(.x, 3)} call
-inside \code{build_wide()}.
+\strong{Negative concentrations:} Below-blank values are reported as 0
+(and contribute 0 to totals). The full data including negatives is
+preserved in \code{Total_Batch_Info.xlsx}.
 }
 \examples{
 \dontrun{
-export_wide_concentrations(all_data, out_dir = "results/")
+export_wide_concentrations(all_data, out_dir = "results/", sample_unit = "mL")
 }
 
 }

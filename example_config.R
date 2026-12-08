@@ -92,6 +92,39 @@ max_remove <- 2
 lod_multiplier <- 3
 loq_multiplier <- 10
 
+# is_tolerance / qc_tolerance: Acceptance windows for the replicate-level
+#   IS and QC plots, as c(lower, upper) percent of the reference mean.
+#   Points outside the window get a red outline; mean +/-2 SD and +/-3 SD
+#   are also drawn as thin reference lines.
+#   IS default c(-50, 100) = 50%-200% of reference (EPA 8270-style IS area
+#   criterion). The IS "All samples" page uses the Standards' IS mean as the
+#   reference; each class page uses its own class mean.
+#   QC default c(-50, 50) = +/-50% of the pooled QC mean per analyte (wide
+#   because QC plots use unnormalized signal; tighten as data allow).
+#   Set these from your laboratory SOP if it specifies other limits.
+#
+is_tolerance <- c(-50, 100)
+qc_tolerance <- c(-50, 50)
+
+# sample_unit: Is each sample measured by WEIGHT or by VOLUME?
+#   Set this for every project - it is NOT read from the Excel sheet.
+#   The Unknown_Weight column of Batch_Info holds the amount either way.
+#
+#     sample_unit <- "g"    WEIGHT  (solids, e.g. soil, tissue, filters)
+#                           amount column : "Sample_Weight (g)"
+#                           results       : "PE (µg/g)"
+#
+#     sample_unit <- "mL"   VOLUME  (liquids, e.g. blood, water)
+#                           amount column : "Sample_Volume (mL)"
+#                           results       : "PE (µg/mL)"
+#
+#   The calculation is identical either way (µg divided by the amount);
+#   only the labels in the final output workbooks change. Samples that
+#   were not weighed/measured should have an amount of 1 in Batch_Info
+#   (their result is then not divided by any amount).
+#
+sample_unit <- "g"
+
 
 # ══ 3. CREATE OUTPUT DIRECTORY ════════════════════════════════════════════════
 #
@@ -176,7 +209,8 @@ plot_is_across_batches(
 plot_is_per_batch(
   all_data,
   out_dir     = output_dir,
-  output_file = "IS_Batch_Plots.pdf"
+  output_file = "IS_Batch_Plots.pdf",
+  tolerance   = is_tolerance   # per batch: all-samples page + one page per class
 )
 
 message("\n── Step 12: Exporting QC plots ──────────────────────────────────────")
@@ -194,7 +228,7 @@ plot_qc_replicate_level(
   all_data,
   out_dir       = output_dir,
   output_file   = "QC_Replicate_Plots_Per_Analyte.pdf",
-  sd_multiplier = 1,                               # change to 2 for wider band
+  tolerance     = qc_tolerance,
   batch_order   = sort(unique(all_data$Batch_ID))
 )
 plot_qc_bar_all_batches(
@@ -253,11 +287,17 @@ export_r2_table(models, out_dir = output_dir)
 # Written to: output_dir/Total_Batch_Info.xlsx
 export_batch_info(all_data, out_dir = output_dir)
 
-# Final_Sample_Data_Output.xlsx: wide-format Unknown-only ug/g concentrations
-#   Sheet "Normalized"   — Norm_ug_Per_Gram pivoted wide
-#   Sheet "Unnormalized" — Unnorm_ug_Per_Gram pivoted wide
-# Written to: output_dir/Final_Sample_Data_Output.xlsx
-export_wide_concentrations(all_data, out_dir = output_dir)
+# Final results: two workbooks, one per signal type
+#   output_dir/Final_Sample_Data_Output_Normalized.xlsx   (IS-normalized)
+#   output_dir/Final_Sample_Data_Output_Unnormalized.xlsx (raw signal)
+# Each has two sheets with the same rows (one per Unknown sample), and the
+# sample weight/volume beside each sample name:
+#   "ug_per_mL" (or "ug_per_g") — concentration, e.g. "PE (µg/mL)"
+#   "Total_ug"    — µg in the sample = concentration x sample amount,
+#                   e.g. "PE (µg)", plus "Total Detected Polymers (µg)"
+# Units follow sample_unit (section 2).
+export_wide_concentrations(all_data, out_dir = output_dir,
+                           sample_unit = sample_unit)
 
 message("\n── Pipeline complete ─────────────────────────────────────────────────")
 message("All outputs written to: ", normalizePath(output_dir))

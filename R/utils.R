@@ -12,6 +12,9 @@
 #   5. theme_minimal_bold()     — shared ggplot2 theme for PCA plots
 #   6. .qc_bar_theme()          — shared ggplot2 theme for QC bar plots
 #   7. .qc_cleanup()            — filters and coerces QC data before plotting
+#   8. .norm_key()              — forgiving key for matching replicate names
+#   9. .canon_replicate_type()  — maps Replicate_Type spellings to canonical
+#  10. .is_internal_standard()  — identifies the IS molecule prefix
 
 
 # ── 1. to_numeric_clean ───────────────────────────────────────────────────────
@@ -213,10 +216,18 @@ theme_minimal_bold <- function(base_size = 10) {
 #
 #' @keywords internal
 .qc_cleanup <- function(df) {
-  # Filter to QC replicates if the column is present
+  # Filter to QC replicates if the column is present.
+  # Replicate_Type is canonicalized in join_calibration_metadata(), but the
+  # comparison is still case/space-insensitive so data built outside the
+  # pipeline (or by older versions) is isolated the same way.
   if ("Replicate_Type" %in% names(df)) {
-    df <- df %>% dplyr::filter(Replicate_Type == "QC")
+    df <- df %>%
+      dplyr::filter(.canon_replicate_type(Replicate_Type, warn = FALSE) == "QC")
   }
+
+  # The internal standard is spiked into every replicate, so it is not a QC
+  # analyte; it has its own diagnostics in plots_is.R.
+  df <- df %>% dplyr::filter(!.is_internal_standard(Molecule_Prefix))
 
   df %>%
     dplyr::mutate(
@@ -234,4 +245,78 @@ theme_minimal_bold <- function(base_size = 10) {
       !is.na(Replicate_Name),
       is.finite(Area_BG_Sub)
     )
+}
+
+
+# ── 8. .norm_key ─────────────────────────────────────────────────────────────
+#
+# Builds a forgiving comparison key for replicate names so that small
+# spreadsheet slips do not silently break the Batch_Info join:
+#   - case is ignored               ("qc_1_PY" == "QC_1_PY")
+#   - leading/trailing spaces drop  ("QC_1 "   == "QC_1")
+#   - runs of spaces, underscores, hyphens and dots collapse to one "_"
+#                                   ("QC_1___PY" == "QC_1 PY" == "QC-1_PY")
+# Digits and letters are never altered, so "QC_1" and "QC_10" stay distinct.
+#
+# @param x A character vector.
+# @return A character vector of keys (NA stays NA).
+#
+#' @keywords internal
+.norm_key <- function(x) {
+  x <- toupper(stringr::str_squish(as.character(x)))
+  x <- gsub("[[:space:]_.-]+", "_", x)
+  gsub("^_+|_+$", "", x)
+}
+
+
+# ── 9. .canon_replicate_type ────────────────────────────────────────────────
+#
+# Maps the many ways a replicate type can be typed in Batch_Info onto the
+# canonical spellings the pipeline filters on:
+#   Unknown, QC, Standard, Blank, Cup_Blank
+# Matching ignores case, spaces, underscores and hyphens ("cup blank",
+# "Cup-Blank" and "CUP_BLANK" all become "Cup_Blank"). A short alias list
+# covers common synonyms. Anything unrecognized is kept as typed (squished)
+# and reported, so a typo is visible instead of silently dropping rows.
+#
+# @param x    A character vector of replicate types.
+# @param warn Logical. Emit a warning listing unrecognized values.
+# @return A character vector of canonical types.
+#
+#' @keywords internal
+.canon_replicate_type <- function(x, warn = TRUE) {
+  aliases <- c(
+    unknown = "Unknown",  sample = "Unknown",
+    qc = "QC",            qualitycontrol = "QC",
+    standard = "Standard", std = "Standard", calibrator = "Standard",
+    blank = "Blank",
+    cupblank = "Cup_Blank", emptycup = "Cup_Blank"
+  )
+  raw <- stringr::str_squish(as.character(x))
+  key <- tolower(gsub("[^A-Za-z0-9]", "", raw))
+  out <- unname(aliases[key])
+  unknown <- !is.na(raw) & is.na(out)
+  out[unknown] <- raw[unknown]
+
+  if (warn && any(unknown)) {
+    warning("Unrecognized Replicate_Type value(s) kept as typed: ",
+            paste(sort(unique(raw[unknown])), collapse = ", "),
+            ". Expected one of Unknown, QC, Standard, Blank, Cup_Blank.",
+            call. = FALSE)
+  }
+  out
+}
+
+
+# ── 10. .is_internal_standard ───────────────────────────────────────────────
+#
+# TRUE for the internal-standard molecule prefix ("IS", any case). Used to
+# keep IS out of analyte-level QC summaries and out of blank subtraction.
+#
+# @param prefix A character vector of Molecule_Prefix values.
+# @return Logical vector.
+#
+#' @keywords internal
+.is_internal_standard <- function(prefix) {
+  !is.na(prefix) & toupper(stringr::str_squish(prefix)) == "IS"
 }
