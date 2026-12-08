@@ -44,7 +44,7 @@ type, so normalized and unnormalized results are never mixed up:
 where \code{<name>} is \code{output_file} without its extension.
 }
 \details{
-Each workbook has three sheets with identical rows (one per Unknown
+Each workbook has two sheets with identical rows (one per Unknown
 replicate, same order and batch colors):
 \describe{
   \item{ug_per_g / ug_per_mL}{Concentration per sample amount, e.g.
@@ -53,10 +53,9 @@ replicate, same order and batch colors):
         (concentration x sample amount), e.g. \code{PE (ug)}, plus a last
         column \code{Total Detected Polymers (ug)}, the sum across
         polymers.}
-  \item{Sample_Info}{Sample weight (g) or volume (mL) per replicate.}
 }
-The concentration and Total_ug sheets also carry the sample amount
-beside each sample name.
+Both sheets carry the sample weight (g) or volume (mL) beside each
+sample name.
 
 
 \strong{Total ug:} each polymer's ug = its concentration x the sample

@@ -19,14 +19,13 @@
 #
 #   3. Final_Sample_Data_Output_Normalized.xlsx and
 #      Final_Sample_Data_Output_Unnormalized.xlsx (export_wide_concentrations):
-#      One workbook per signal type, each with three sheets sharing the same
+#      One workbook per signal type, each with two sheets sharing the same
 #      rows (one per Unknown replicate):
 #        ug_per_g / ug_per_mL - concentration, headers like "PE (ug/mL)"
 #        Total_ug             - ug per sample (concentration x amount),
 #                               headers like "PE (ug)", plus a final
 #                               "Total Detected Polymers (ug)" column
-#        Sample_Info          - sample weight (g) or volume (mL)
-#      The sample amount also sits beside each sample name. Rows are banded
+#      The sample weight (g) or volume (mL) sits beside each sample name. Rows are banded
 #      by Batch_ID. Negatives/NAs are reported as 0. Values are shown to 3
 #      significant figures. This is the primary deliverable.
 #
@@ -411,7 +410,7 @@ export_batch_info <- function(all_batches_subtracted,
 #' }
 #' where \code{<name>} is \code{output_file} without its extension.
 #'
-#' Each workbook has three sheets with identical rows (one per Unknown
+#' Each workbook has two sheets with identical rows (one per Unknown
 #' replicate, same order and batch colors):
 #' \describe{
 #'   \item{ug_per_g / ug_per_mL}{Concentration per sample amount, e.g.
@@ -420,10 +419,9 @@ export_batch_info <- function(all_batches_subtracted,
 #'         (concentration x sample amount), e.g. \code{PE (ug)}, plus a last
 #'         column \code{Total Detected Polymers (ug)}, the sum across
 #'         polymers.}
-#'   \item{Sample_Info}{Sample weight (g) or volume (mL) per replicate.}
 #' }
-#' The concentration and Total_ug sheets also carry the sample amount
-#' beside each sample name.
+#' Both sheets carry the sample weight (g) or volume (mL) beside each
+#' sample name.
 #'
 #' @param all_batches_subtracted A data frame as returned by
 #'   \code{calculate_concentrations()}.
@@ -524,8 +522,8 @@ export_wide_concentrations <- function(all_batches_subtracted,
     # Write workbook
     out_path <- file.path(out_dir, paste0(base_name, "_", signal, ".", ext))
     wb <- openxlsx::createWorkbook()
-    sheets <- list(conc, ug, sample_info)
-    names(sheets) <- c(conc_sheet, "Total_ug", "Sample_Info")
+    sheets <- list(conc, ug)
+    names(sheets) <- c(conc_sheet, "Total_ug")
     for (s in names(sheets)) {
       openxlsx::addWorksheet(wb, s)
       openxlsx::writeData(wb, sheet = s, x = sheets[[s]], withFilter = FALSE)

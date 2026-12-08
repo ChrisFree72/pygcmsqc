@@ -290,12 +290,11 @@ export_batch_info(all_data, out_dir = output_dir)
 # Final results: two workbooks, one per signal type
 #   output_dir/Final_Sample_Data_Output_Normalized.xlsx   (IS-normalized)
 #   output_dir/Final_Sample_Data_Output_Unnormalized.xlsx (raw signal)
-# Each has three sheets with the same rows (one per Unknown sample), and the
+# Each has two sheets with the same rows (one per Unknown sample), and the
 # sample weight/volume beside each sample name:
 #   "ug_per_mL" (or "ug_per_g") — concentration, e.g. "PE (µg/mL)"
 #   "Total_ug"    — µg in the sample = concentration x sample amount,
 #                   e.g. "PE (µg)", plus "Total Detected Polymers (µg)"
-#   "Sample_Info" — sample weight (g) or volume (mL)
 # Units follow sample_unit (section 2).
 export_wide_concentrations(all_data, out_dir = output_dir,
                            sample_unit = sample_unit)
